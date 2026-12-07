@@ -21,6 +21,7 @@ import hashlib
 import io
 import json
 import os
+import queue
 import re
 import shutil
 import subprocess
@@ -40,6 +41,9 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 
 import build as P
+from agent import loop as A          # agent 的调用循环
+from agent import tools as AT        # 工具注册表（只读 + 合成）
+from agent import vision as V        # 视觉验收内核
 
 WEB = Path(__file__).resolve().parent
 CLIP_DIR = ROOT / "clips"
@@ -466,89 +470,15 @@ def qc():
 
 
 # ------------------------------------------------------------------ 视觉验收
+# 真正的实现放在 agent/vision.py：终端里的 verify_clips 工具和这里的 /api/verify
+# 共用同一份 prompt、同一份缓存、同一套三选一逻辑，否则两边判定会各漂各的。
 
-VL_CACHE = ROOT / "work" / "vl_cache.json"
-
-VL_PROMPT = """这是同一段竖屏短剧视频的两张截图。下面三段分镜描述里，只有一段说的就是这段画面。
-
-A. {a}
-B. {b}
-C. {c}
-
-先客观描述画面里实际出现的东西（人物、服饰、场景），再从 A/B/C 里挑出最符合的那一段。
-注意：截图看不出运动速度，分镜写动作时只要人物姿态属于该动作的一个瞬间就算符合。
-
-只输出 JSON，不要任何多余文字：
-{{"see": "画面实际内容，30字以内", "pick": "A 或 B 或 C"}}"""
-
-
-def _vl_cache() -> dict:
-    try:
-        return json.loads(VL_CACHE.read_text(encoding="utf-8"))
-    except Exception:
-        return {}
-
-
-def _vl_cache_set(key: str, val: dict):
-    c = _vl_cache()
-    c[key] = val
-    try:
-        VL_CACHE.parent.mkdir(parents=True, exist_ok=True)
-        VL_CACHE.write_text(json.dumps(c, ensure_ascii=False), encoding="utf-8")
-    except Exception:
-        pass
-
-
-def _frames_b64(path: Path, n: int = 2) -> list[str]:
-    """按比例抽帧，缩到 448 长边。小图更快，3B 判定够用。"""
-    dur = P.probe(path).get("duration") or 1.0
-    out: list[str] = []
-    for i in range(n):
-        pos = dur * (0.3 + 0.4 * i / max(1, n - 1))
-        tmp = ROOT / "work" / f"vf_{uuid.uuid4().hex[:8]}.jpg"
-        try:
-            P.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-                   "-ss", f"{pos:.2f}", "-i", str(path), "-frames:v", "1",
-                   "-vf", "scale=448:-2", "-q:v", "4", str(tmp)])
-            if tmp.exists():
-                out.append(base64.b64encode(tmp.read_bytes()).decode())
-        finally:
-            tmp.unlink(missing_ok=True)
-    return out
-
-
-def _vl_candidates(target: dict, pool: list[dict]) -> list[dict]:
-    """
-    三选一：正确答案 + 两个同剧集的其他分镜当干扰项。
-    位置按 hash 确定性地打乱——否则模型会学出"总选 A"。
-    """
-    others = [r for r in pool if r is not target and r.get("action")]
-    h = hashlib.md5(f"{target['id']}|{target['name']}".encode()).hexdigest()
-    k1 = int(h[:4], 16) % len(others)
-    k2 = int(h[4:8], 16) % len(others)
-    while k2 == k1 and len(others) > 1:
-        k2 = (k2 + 1) % len(others)
-    picks = [target, others[k1], others[k2]]
-    rot = int(h[8:10], 16) % 3
-    picks = picks[rot:] + picks[:rot]
-    return [{"letter": "ABC"[i], "action": p["action"], "correct": p is target}
-            for i, p in enumerate(picks)]
-
-
-def _vl_judge(imgs: list[str], cands: list[dict]) -> dict:
-    msg = {"role": "user", "images": imgs,
-           "content": VL_PROMPT.format(**{c["letter"].lower(): c["action"] for c in cands})}
-    req = {"model": VL_MODEL, "stream": False, "format": "json",
-           "messages": [msg],
-           "options": {"temperature": 0, "num_predict": 220}}
-    with httpx.Client(timeout=180) as c:
-        d = c.post(f"{OLLAMA}/api/chat", json=req).json()
-    j = json.loads((d.get("message") or {}).get("content", "") or "{}")
-    pick = str(j.get("pick", "")).strip().upper()[:1]
-    answer = next(c["letter"] for c in cands if c["correct"])
-    ok = pick == answer
-    return {"score": 92 if ok else 25, "ok": ok, "pick": pick,
-            "answer": answer, "see": str(j.get("see", ""))[:80]}
+VL_PROMPT = V.VL_PROMPT
+_frames_b64 = V.frames_b64
+_vl_candidates = V.candidates
+_vl_judge = V.judge
+_vl_cache = V.cache_load
+_vl_cache_set = V.cache_put
 
 
 def _verify_worker(tid: str, targets: list[dict], pool: list[dict]):
@@ -556,19 +486,15 @@ def _verify_worker(tid: str, targets: list[dict], pool: list[dict]):
     try:
         for i, r in enumerate(targets, 1):
             f = CLIP_DIR / r["name"]
-            key = (f"p1|{r['name']}|{int(f.stat().st_mtime)}|"
-                   f"{hashlib.md5(r['id'].encode()).hexdigest()[:6]}")
-            res = _vl_cache().get(key)
-            if res:
-                t["log"].append(f"[{i}/{len(targets)}] {r['name']}  缓存 {res['score']}")
+            t["log"].append(f"[{i}/{len(targets)}] {r['name']}  判定中 …")
+            try:
+                res = V.verify_one(r, pool, f)
+            except Exception as e:
+                t["log"].append(f"    跳过：{e}")
+                continue
+            if res.get("cached"):
+                t["log"].append(f"    缓存 {res['score']}")
             else:
-                t["log"].append(f"[{i}/{len(targets)}] {r['name']}  判定中 …")
-                imgs = _frames_b64(f)
-                if not imgs:
-                    t["log"].append("    抽帧失败，跳过")
-                    continue
-                res = _vl_judge(imgs, _vl_candidates(r, pool))
-                _vl_cache_set(key, res)
                 mark = "✓" if res["ok"] else f"✗ 选了 {res['pick']}，应为 {res['answer']}"
                 t["log"].append(f"    {mark}  {res['see']}")
 
@@ -783,6 +709,65 @@ async def agent(payload: dict):
     }
 
 
+# ------------------------------------------------------------------ Agent（工具调用循环）
+
+@app.post("/api/chat")
+async def chat(payload: dict):
+    """
+    和 /api/agent 的区别：这里是真循环，SSE 把每一步实时推给前端。
+
+    用 SSE 而不是 WebSocket：单向推送足够，不用额外维护连接状态，
+    而且 EventSource 那套解析用 fetch + ReadableStream 手写也就二十行。
+    模型一步要十几秒，所以空闲时补 ping 注释行，免得中间代理掐掉连接。
+    """
+    text = (payload.get("text") or "").strip()
+    if not text:
+        raise HTTPException(400, "说点什么吧")
+    model = payload.get("model") or current_model()
+    if not model:
+        raise HTTPException(503, "没有可用的 Ollama 模型，先 ollama pull 一个")
+    history = payload.get("history") or []
+    if not isinstance(history, list):
+        history = []
+
+    def stream():
+        q: queue.Queue = queue.Queue()
+
+        def work():
+            try:
+                A.ask(text, model, history=history[-6:],
+                      max_steps=int(payload.get("max_steps") or 8),
+                      on_event=lambda e: q.put(e))
+            except Exception as e:
+                q.put({"type": "error", "text": f"{type(e).__name__}: {e}"})
+            finally:
+                q.put(None)
+
+        threading.Thread(target=work, daemon=True).start()
+        while True:
+            try:
+                ev = q.get(timeout=10)
+            except queue.Empty:
+                yield ": ping\n\n"          # 客户端只是忽略这行
+                continue
+            if ev is None:
+                break
+            yield "data: " + json.dumps(ev, ensure_ascii=False) + "\n\n"
+
+    return StreamingResponse(
+        stream(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no",
+                 "Connection": "keep-alive"},
+    )
+
+
+@app.get("/api/tools")
+def tool_list():
+    """界面里显示"它到底能做什么"，也是权限边界的公开说明。"""
+    return {"tools": [{"name": t.name, "desc": t.desc, "kind": t.kind}
+                      for t in AT.TOOLS]}
+
+
 # ------------------------------------------------------------------ 测试与服务
 
 @app.get("/api/ping")
@@ -790,7 +775,21 @@ def ping():
     return {"ok": True, "model": current_model(), "clips": len(P.list_clips(CLIP_DIR))}
 
 
-app.mount("/", StaticFiles(directory=str(WEB), html=True), name="web")
+# 前端：优先托管 Vue 的构建产物，没有就退回旧版单页（保证任何时候都能打开）
+DIST = WEB / "ui" / "dist"
+if DIST.exists():
+    if (DIST / "assets").exists():
+        app.mount("/assets", StaticFiles(directory=str(DIST / "assets")), name="assets")
+
+    @app.get("/{path:path}")
+    def spa(path: str):
+        f = (DIST / path).resolve()
+        # 防穿越：必须仍在 dist 里，且是真实文件（图片/字体等）
+        if path and f.is_file() and DIST.resolve() in f.parents:
+            return FileResponse(f)
+        return FileResponse(DIST / "index.html")
+else:
+    app.mount("/", StaticFiles(directory=str(WEB), html=True), name="web")
 
 
 def main():

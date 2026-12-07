@@ -29,6 +29,13 @@
 # ---------------- 项目内部数据 ----------------
 /.workbuddy/
 
+# ---------------- 前端依赖 ----------------
+# 只有 node_modules 不入库；dist 是构建产物但体积很小（约 90KB），
+# 入库是为了让"clone 下来直接 python webapp/server.py"就能看到新界面，
+# 不必先装 node 再 build。
+/webapp/ui/node_modules/
+/webapp/ui/.vite/
+
 # ---------------- 系统与编辑器 ----------------
 __pycache__/
 *.py[cod]
