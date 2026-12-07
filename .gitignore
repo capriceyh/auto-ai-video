@@ -1,0 +1,44 @@
+# 说明：.gitignore 只支持整行注释，行尾 # 会被当成模式的一部分，所以注释一律单独成行
+
+# ---------------- 运行产物：每次跑都会变 ----------------
+# 归一化中间片、抽帧、VL 缓存（约 141MB）
+/work/
+# 成片
+/out/
+
+# ---------------- 分镜跑出来的计划与报告 ----------------
+/build/ep_*.json
+/build/episode.json
+/build/relay_plan.csv
+/build/relay_plan.html
+/build/qc_report.html
+# 上传分镜时的历史备份
+/build/storyboard_history/
+
+# ---------------- 用户素材 ----------------
+# 你自己上传的片段
+/clips/
+# 人工排序覆盖层
+.clip_order.json
+# 从片段抽出来的首帧参考图，可由 clips 重建
+/refs/
+
+# ---------------- 部署配置：含 frp auth token 与服务器地址 ----------------
+/tunnel/
+
+# ---------------- 项目内部数据 ----------------
+/.workbuddy/
+
+# ---------------- 系统与编辑器 ----------------
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+
+# ---------------- 敏感信息兜底 ----------------
+.env
+.env.*
+*.pem
+*.key

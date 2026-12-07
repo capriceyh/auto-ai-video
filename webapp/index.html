@@ -1,0 +1,919 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI 短剧流水线</title>
+<style>
+  :root {
+    --c: #105CF4;
+    --bd: #C8CBD1;
+    --tx: #292D35;
+    --muted: #6B7280;
+    --faint: #9CA3AF;
+    --bg: #FFFFFF;
+    --sf: #F7F8FA;
+    --ok: #0B7A56;
+    --warn: #9A5B02;
+    --bad: #A32D2D;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg); color: var(--tx);
+    font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 13px; line-height: 1.6; -webkit-font-smoothing: antialiased;
+  }
+  .app { height: 100%; display: flex; flex-direction: column; }
+
+  header {
+    flex: none; height: 54px; padding: 0 20px;
+    display: flex; align-items: center; gap: 14px;
+    border-bottom: 1px solid var(--bd); background: var(--bg);
+  }
+  header .title { font-size: 14px; font-weight: 500; letter-spacing: -0.01em; }
+  header .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
+  header .dot.off { background: var(--faint); }
+  header .spacer { flex: 1; }
+  header select, header .meta {
+    font-size: 12px; color: var(--muted); border: 1px solid var(--bd);
+    border-radius: 4px; padding: 4px 8px; background: var(--bg); outline: none;
+  }
+  header select { max-width: 220px; cursor: pointer; }
+  header .meta { border: none; padding: 0; }
+
+  main { flex: 1; display: grid; grid-template-columns: 1fr 1.2fr; min-height: 0; }
+  main > section { min-height: 0; display: flex; flex-direction: column; }
+  main > section + section { border-left: 1px solid var(--bd); }
+
+  .pane-head {
+    flex: none; padding: 14px 20px 10px; display: flex; align-items: center; gap: 10px;
+  }
+  .pane-head h2 { font-size: 13px; font-weight: 500; margin: 0; }
+  .pane-head .count { font-size: 12px; color: var(--faint); }
+  .pane-head .spacer { flex: 1; }
+
+  .clips { flex: 1; min-height: 0; overflow-y: auto; padding: 0 20px 20px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 14px; }
+  .card {
+    border: 1px solid #E4E6EA; border-radius: 4px; overflow: hidden; background: var(--bg);
+  }
+  .card .ph { width: 100%; aspect-ratio: 9 / 16; background: var(--sf); display: block;
+    object-fit: cover; border-bottom: 1px solid #E4E6EA; }
+  .card .body { padding: 7px 9px 9px; }
+  .card .nm { font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden;
+    text-overflow: ellipsis; }
+  .card .ft { font-size: 11px; color: var(--faint); margin-top: 2px;
+    display: flex; gap: 6px; flex-wrap: wrap; }
+  .card .tag { color: var(--c); }
+  .empty { color: var(--faint); font-size: 12px; padding: 24px 0; }
+
+  .card[draggable="true"] { cursor: grab; }
+  .card.dragging { opacity: .35; }
+  .card.over { outline: 2px solid var(--c); outline-offset: 1px; }
+  .phwrap { position: relative; }
+  .idx { position: absolute; top: 6px; left: 6px; background: rgba(0,0,0,.62);
+    color: #fff; font-size: 11px; line-height: 1.6; padding: 0 5px;
+    border-radius: 4px; font-variant-numeric: tabular-nums; }
+  .del { position: absolute; top: 4px; right: 4px; width: 20px; height: 20px;
+    padding: 0; border: none; border-radius: 50%; background: rgba(0,0,0,.55);
+    color: #fff; font-size: 13px; line-height: 1; cursor: pointer; }
+  .del:hover { background: var(--bad); }
+  .mv { position: absolute; left: 0; right: 0; bottom: 6px; display: flex;
+    justify-content: center; gap: 6px; }
+  .mv button { width: 28px; height: 24px; padding: 0; border: none; border-radius: 4px;
+    background: rgba(0,0,0,.55); color: #fff; font-size: 12px; cursor: pointer; }
+  .mv button:hover { background: var(--c); }
+  .uptip { font-size: 11px; color: var(--c); display: none; }
+  .uptip.on { display: inline; }
+  .drop { outline: 2px dashed var(--c); outline-offset: -6px; }
+
+  a.chip { text-decoration: none; }
+  .sbline { flex: none; display: flex; align-items: center; gap: 8px;
+    padding: 0 20px 12px; font-size: 11px; color: var(--faint); }
+  .sbline .t { font-size: 12px; font-weight: 500; color: var(--tx); }
+  .sbline .spacer { flex: 1; }
+  .sbline .chip { font-size: 11px; padding: 3px 8px; }
+  .sbline .bad { color: var(--bad); }
+
+  .card.sel { border-color: var(--c); box-shadow: inset 0 0 0 1px var(--c); }
+  .card.sel .idx { background: var(--c); }
+  .card.sel .ph { opacity: .92; }
+  .selbar { flex: none; display: none; align-items: center; gap: 8px;
+    padding: 0 20px 10px; font-size: 12px; color: var(--muted); }
+  .selbar.on { display: flex; }
+  .selbar b { color: var(--c); font-weight: 500; }
+  .selbar .spacer { flex: 1; }
+  .chip.primary { background: var(--c); border-color: var(--c); color: #fff; }
+  .chip.primary:hover { background: #0D4FCF; border-color: #0D4FCF; color: #fff; }
+
+  .outbox { flex: none; padding: 0 20px 16px; display: none; }
+  .outbox.on { display: block; }
+  .outcard { border: 1px solid var(--bd); border-radius: 4px; overflow: hidden; }
+  .outhead { display: flex; align-items: center; gap: 8px; padding: 7px 10px;
+    background: var(--sf); border-bottom: 1px solid #E4E6EA; font-size: 11px;
+    color: var(--faint); }
+  .outhead .t { font-size: 12px; font-weight: 500; color: var(--tx); }
+  .outhead .spacer { flex: 1; }
+  .outhead a { font-size: 11px; color: var(--c); text-decoration: none;
+    border: 1px solid var(--bd); border-radius: 4px; padding: 2px 8px; }
+  .outhead a:hover { border-color: var(--c); }
+  .outstage { display: flex; justify-content: center; background: var(--sf); padding: 10px 0; }
+  .outvid { display: block; max-height: 36vh; max-width: 100%; background: #000;
+    border-radius: 2px; }
+
+  .chat { display: flex; flex-direction: column; min-height: 0; }
+  .msgs { flex: 1; overflow-y: auto; padding: 4px 20px 16px; display: flex;
+    flex-direction: column; gap: 12px; }
+  .msg { max-width: 86%; }
+  .msg .who { font-size: 11px; color: var(--faint); margin-bottom: 3px; }
+  .msg .bub { padding: 9px 12px; border-radius: 4px; white-space: pre-wrap;
+    word-break: break-word; }
+  .msg.user { align-self: flex-end; }
+  .msg.user .bub { background: var(--c); color: #fff; }
+  .msg.user .who { text-align: right; }
+  .msg.agent .bub { background: var(--sf); border: 1px solid #E4E6EA; }
+  .msg.agent .bub.bad { border-color: #F0C9C9; background: #FDF4F4; }
+  .msg.agent .bub.flat { white-space: normal; }
+
+  .chips { flex: none; padding: 0 20px 8px; display: flex; gap: 8px; flex-wrap: wrap; }
+  .chip {
+    font-size: 12px; padding: 4px 10px; border: 1px solid var(--bd);
+    border-radius: 4px; background: var(--bg); color: var(--tx); cursor: pointer;
+  }
+  .chip:hover { border-color: var(--c); color: var(--c); }
+
+  .composer { flex: none; padding: 0 20px 18px; display: flex; gap: 8px; }
+  .composer input {
+    flex: 1; height: 38px; padding: 0 12px; font-size: 13px; color: var(--tx);
+    border: 1px solid var(--bd); border-radius: 4px; outline: none;
+    font-family: inherit;
+  }
+  .composer input:focus { border-color: var(--c); }
+  .composer button {
+    height: 38px; padding: 0 18px; font-size: 13px; font-family: inherit;
+    border: 1px solid var(--c); border-radius: 4px; background: var(--c);
+    color: #fff; cursor: pointer;
+  }
+  .composer button:disabled { opacity: .45; cursor: default; }
+
+  .logbar { flex: none; border-top: 1px solid var(--bd); display: none; }
+  .logbar.on { display: block; }
+  .logbar .hd { padding: 8px 20px; font-size: 12px; color: var(--muted);
+    display: flex; align-items: center; gap: 10px; }
+  .logbar .hd .spacer { flex: 1; }
+  .logbar pre {
+    margin: 0; height: 150px; overflow-y: auto; padding: 0 20px 12px;
+    font-family: ui-monospace, Consolas, monospace; font-size: 11px; line-height: 1.7;
+    color: #4B5059; white-space: pre-wrap;
+  }
+  .spin { display: inline-block; width: 9px; height: 9px; border: 1.5px solid var(--bd);
+    border-top-color: var(--c); border-radius: 50%; animation: r .8s linear infinite; }
+  @keyframes r { to { transform: rotate(360deg); } }
+  .qcrow { display: flex; gap: 8px; align-items: baseline; font-size: 12px;
+    padding: 3px 0; }
+  .qcrow .s { font-family: ui-monospace, Consolas, monospace; width: 30px; }
+  .qcrow.bad .s { color: var(--bad); }
+  .qcrow.warn .s { color: var(--warn); }
+  .qcrow.ok .s { color: var(--ok); }
+
+  /* 使用说明：常驻入口 + 首次自动弹，不打扰日常操作 */
+  .help { position: fixed; inset: 0; z-index: 50; display: none;
+    align-items: center; justify-content: center; padding: 24px;
+    background: rgba(20, 23, 28, .42); }
+  .help.on { display: flex; }
+  .helpbox { width: 600px; max-width: 100%; max-height: 84vh; display: flex;
+    flex-direction: column; background: var(--bg); border-radius: 4px;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, .18); overflow: hidden; }
+  .helphead { flex: none; display: flex; align-items: center; gap: 8px;
+    padding: 14px 16px; border-bottom: 1px solid #E4E6EA; }
+  .helphead .t { font-size: 13px; font-weight: 500; }
+  .helphead .spacer { flex: 1; }
+  .helphead .x { border: none; background: none; padding: 2px 4px; cursor: pointer;
+    font-size: 18px; line-height: 1; color: var(--faint); }
+  .helphead .x:hover { color: var(--tx); }
+  .helpbody { padding: 14px 16px 6px; overflow-y: auto; font-size: 12px;
+    line-height: 1.75; color: var(--muted); }
+  .helpbody h4 { margin: 16px 0 3px; font-size: 12px; font-weight: 500; color: var(--tx); }
+  .helpbody h4:first-of-type { margin-top: 4px; }
+  .helpbody b { font-weight: 500; color: var(--tx); }
+  .helpbody .k { font-family: ui-monospace, Consolas, monospace; font-size: 11px;
+    padding: 0 4px; border: 1px solid #E4E6EA; border-radius: 3px;
+    background: var(--sf); color: var(--tx); }
+  .helpbody ul { margin: 0; padding-left: 16px; }
+  .helpbody li { margin: 2px 0; }
+  .helpstate { background: var(--sf); border: 1px solid #E4E6EA; border-radius: 4px;
+    padding: 9px 11px; margin: 2px 0 4px; }
+  .helpstate .now { font-size: 11px; color: var(--faint); }
+  .helpstate .next { margin-top: 3px; color: var(--tx); }
+  .helpstate .next b { color: var(--c); }
+  .helpfoot { flex: none; display: flex; align-items: center; gap: 8px;
+    padding: 10px 16px 14px; border-top: 1px solid #E4E6EA; }
+  .helpfoot .spacer { flex: 1; }
+  .helpfoot .tip { font-size: 11px; color: var(--faint); }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <span class="dot" id="dot"></span>
+    <span class="title">AI 短剧流水线</span>
+    <span class="spacer"></span>
+    <button class="chip" onclick="openHelp()">使用说明</button>
+    <select id="model" title="本地模型"></select>
+    <span class="meta" id="outmeta"></span>
+  </header>
+
+  <main>
+    <section>
+      <div class="pane-head">
+        <h2>片段</h2><span class="count" id="count"></span>
+        <span class="uptip" id="uptip"></span>
+        <span class="spacer"></span>
+        <button class="chip" id="resetbtn" onclick="resetOrder()" style="display:none">按名称排序</button>
+        <button class="chip" onclick="pickFiles()">上传</button>
+        <button class="chip" onclick="refresh()">刷新</button>
+      </div>
+      <input type="file" id="file" multiple hidden
+             accept="video/mp4,video/quicktime,video/x-matroska,video/webm,.mp4,.mov,.mkv,.webm,.m4v,.avi">
+      <input type="file" id="sbfile" hidden accept=".json,application/json">
+      <div class="sbline" id="sbline"></div>
+      <div class="outbox" id="outbox"></div>
+      <div class="selbar" id="selbar">
+        <span>已选 <b id="selcount">0</b> 段</span>
+        <span class="spacer"></span>
+        <button class="chip" onclick="selectAll()">全选</button>
+        <button class="chip" onclick="clearSel()">清空</button>
+        <button class="chip primary" onclick="renderSelected()">合成选中</button>
+      </div>
+      <div class="clips"><div class="grid" id="grid"></div></div>
+    </section>
+
+    <section class="chat">
+      <div class="pane-head"><h2>对话</h2><span class="count" id="curname"></span></div>
+      <div class="msgs" id="msgs"></div>
+      <div class="chips">
+        <button class="chip" onclick="quick('列出当前片段')">列出片段</button>
+        <button class="chip" onclick="doGaps()">对账</button>
+        <button class="chip" onclick="doVerify()">验收</button>
+        <button class="chip" onclick="quick('检查一下有没有坏的片段')">质检</button>
+        <button class="chip" onclick="quick('合成整片')">合成</button>
+        <button class="chip" onclick="quick('合成，别裁掉画面，留黑边')">留黑边合成</button>
+      </div>
+      <div class="composer">
+        <input id="inp" placeholder="比如：检查一下片段 / 合成整片 / 列出顺序" autocomplete="off">
+        <button id="send" onclick="submit()">发送</button>
+      </div>
+    </section>
+  </main>
+
+  <div class="logbar" id="logbar">
+    <div class="hd">
+      <span class="spin" id="spin"></span>
+      <span id="logtitle">渲染中</span>
+      <span class="spacer"></span>
+      <button class="chip" onclick="toggleLog(false)">收起</button>
+    </div>
+    <pre id="log"></pre>
+  </div>
+</div>
+
+<div class="help" id="help" onclick="if (event.target.id === 'help') closeHelp()">
+  <div class="helpbox" role="dialog" aria-modal="true" aria-labelledby="helptitle">
+    <div class="helphead">
+      <span class="t" id="helptitle">这个页面怎么用</span>
+      <span class="spacer"></span>
+      <button class="x" onclick="closeHelp()" aria-label="关闭">×</button>
+    </div>
+    <div class="helpbody" id="helpbody"></div>
+    <div class="helpfoot">
+      <span class="tip">Esc 也能关</span>
+      <span class="spacer"></span>
+      <button class="chip primary" onclick="closeHelp()">知道了</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+let POLL = null, TASK = null, OUTMT = null, SBKEY = null, CLIPS = [], DRAG = null;
+const SEL = new Set();
+
+const esc = (s) => String(s).replace(/[&<>"']/g,
+  m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+
+async function api(path, opt) {
+  const r = await fetch(path, opt);
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.status);
+  return r.json();
+}
+
+function fmt(s) {
+  if (s == null) return "";
+  return s >= 60 ? `${Math.floor(s / 60)}分${(s % 60).toFixed(0)}秒` : `${s.toFixed(1)}秒`;
+}
+
+function renderOutput(d) {
+  const box = $("#outbox");
+  if (!d.output_exists) {
+    box.classList.remove("on");
+    box.innerHTML = "";
+    OUTMT = null;
+    return;
+  }
+  box.classList.add("on");
+  if (OUTMT === d.output_mtime && box.querySelector("video")) return;
+
+  OUTMT = d.output_mtime;
+  const t = d.output_mtime;
+  const meta = [
+    d.output_size ? d.output_size + " MB" : "",
+    d.output_duration ? fmt(d.output_duration) : "",
+    d.output_width ? `${d.output_width}×${d.output_height}` : "",
+  ].filter(Boolean).join(" · ");
+
+  box.innerHTML = `
+    <div class="outcard">
+      <div class="outhead">
+        <span class="t">成片</span>
+        <span class="spacer"></span>
+        <span>${meta}</span>
+        <a href="/api/output?dl=1&v=${t}" download="final.mp4">下载</a>
+      </div>
+      <div class="outstage">
+        <video class="outvid" controls playsinline preload="metadata"
+               poster="/api/outposter?v=${t}">
+          <source src="/api/output?v=${t}" type="video/mp4">
+        </video>
+      </div>
+    </div>`;
+}
+
+// 分镜条：一行显示"当前生效的是哪份剧本"。它决定对账和画面验收，所以放在片段区顶部。
+// 只要 mtime 没变就不重绘——15s 轮询不能把用户正按着的按钮换掉。
+function renderSbline(d) {
+  const box = $("#sbline");
+  const key = d && d.exists ? `${d.mtime}|${d.shots}|${d.backups}` : "none";
+  if (SBKEY === key) return;
+  SBKEY = key;
+
+  const tpl = `<a class="chip" href="/api/storyboard/template" download>模板</a>`;
+  if (!d || !d.exists || d.error) {
+    const why = d && d.error ? `<span class="bad">${esc(d.error)}</span>`
+                             : `<span>未上传 —— 对账和画面验收都靠它，拖 .json 进来也行</span>`;
+    box.innerHTML = `<span class="t">分镜</span>${why}
+      <span class="spacer"></span>${tpl}
+      <button class="chip" onclick="pickStoryboard()">上传分镜</button>`;
+    return;
+  }
+
+  const when = new Date(d.mtime * 1000);
+  const p = (n) => String(n).padStart(2, "0");
+  const stamp = `${p(when.getMonth() + 1)}-${p(when.getDate())} ${p(when.getHours())}:${p(when.getMinutes())}`;
+  const hist = d.backups ? ` · 历史 ${d.backups} 版` : "";
+  box.innerHTML = `<span class="t">分镜</span>
+    <span>${esc(d.episode || "未命名")} · ${d.shots} 段 · 改于 ${stamp}${hist}</span>
+    <span class="spacer"></span>${tpl}
+    <button class="chip" onclick="pickStoryboard()">换一份</button>`;
+}
+
+async function refresh() {
+  try {
+    const [d, sb] = await Promise.all([
+      api("/api/state"),
+      api("/api/storyboard").catch(() => null),   // 分镜条挂掉不影响片段列表
+    ]);
+    CLIPS = d.clips;
+    const alive = new Set(d.clips.map(c => c.name));
+    [...SEL].forEach(n => { if (!alive.has(n)) SEL.delete(n); });
+    $("#dot").classList.toggle("off", !d.model);
+    $("#count").textContent = d.clips.length ? `${d.clips.length} 段` : "";
+    $("#resetbtn").style.display = d.order_custom ? "" : "none";
+    $("#outmeta").textContent = d.output_exists
+      ? `成片 ${d.output_size} MB` : "尚无成片";
+    renderOutput(d);
+    renderSbline(sb);
+
+    const sel = $("#model");
+    sel.innerHTML = d.models.length
+      ? d.models.map(m => `<option ${m === d.model ? "selected" : ""}>${m}</option>`).join("")
+      : `<option>无可用模型</option>`;
+    $("#curname").textContent = d.model || "";
+
+    $("#grid").innerHTML = d.clips.length ? d.clips.map((c, i) => `
+      <div class="card" draggable="true" data-name="${esc(c.name)}">
+        <div class="phwrap">
+          <img class="ph" src="/api/thumb/${encodeURIComponent(c.name)}" loading="lazy" alt="">
+          <span class="idx">${i + 1}</span>
+          <button class="del" title="删除">×</button>
+          <div class="mv">
+            <button data-delta="-1" title="上移">↑</button>
+            <button data-delta="1" title="下移">↓</button>
+          </div>
+        </div>
+        <div class="body">
+          <div class="nm" title="${esc(c.name)}">${esc(c.name)}</div>
+          <div class="ft">
+            <span>${fmt(c.duration)}</span>
+            <span>${c.has_audio ? "有声" : "无声"}</span>
+            ${c.transition ? `<span class="tag">${c.transition.type} ${c.transition.duration}s</span>` : ""}
+          </div>
+        </div>
+      </div>`).join("")
+      : `<div class="empty">还没有片段。点右上角「上传」，或把视频文件直接拖进来。
+         <br>不确定先做什么，看页头的「使用说明」。</div>`;
+    syncSel();
+  } catch (e) {
+    $("#dot").classList.add("off");
+    $("#outmeta").textContent = "服务未连接";
+  }
+}
+
+function addMsg(who, text, cls) {
+  const d = document.createElement("div");
+  d.className = "msg " + who;
+  d.innerHTML = `<div class="who">${who === "user" ? "你" : "助手"}</div>
+                 <div class="bub ${cls || ""}"></div>`;
+  d.querySelector(".bub").textContent = text;
+  $("#msgs").appendChild(d);
+  $("#msgs").scrollTop = $("#msgs").scrollHeight;
+  return d;
+}
+
+function addGaps(g) {
+  const d = document.createElement("div");
+  d.className = "msg agent";
+  const miss = g.rows.filter(r => r.status !== "done");
+  const shown = miss.slice(0, 8);
+  const rows = shown.map(r => `
+    <div class="qcrow ${r.status === "blocked" ? "warn" : "ok"}">
+      <span class="s">${esc(r.id)}</span>
+      <span>${esc(r.name)}</span>
+      <span style="color:var(--faint);font-size:11px">${esc(r.line || "")}</span>
+    </div>`).join("");
+  const more = miss.length > shown.length
+    ? `<div style="color:var(--faint);font-size:11px;margin-top:4px">…还有 ${miss.length - shown.length} 段</div>`
+    : "";
+  const extra = (g.extra && g.extra.length)
+    ? `<div style="color:var(--warn);font-size:11px;margin-top:8px">未被分镜引用：${g.extra.map(esc).join("、")}</div>`
+    : "";
+  d.innerHTML = `<div class="who">对账</div><div class="bub flat">
+    <div>共 ${g.total} 段 · 已完成 ${g.done} · 缺 ${g.missing}</div>
+    <div style="color:var(--faint);font-size:11px">实际 ${g.done_sec}s / 计划 ${g.plan_sec}s${g.first_gap ? ` · 接力链断在 ${esc(g.first_gap)}` : ""}</div>
+    ${miss.length ? `<div style="margin-top:8px">${rows}${more}</div>` : ""}
+    ${extra}
+  </div>`;
+  $("#msgs").appendChild(d);
+  $("#msgs").scrollTop = $("#msgs").scrollHeight;
+}
+
+async function doGaps() {
+  addMsg("user", "还差哪几段没生成？");
+  try {
+    addGaps(await api("/api/gaps"));
+  } catch (e) {
+    addMsg("agent", "对账失败：" + e.message, "bad");
+  }
+}
+
+function addVerify(rows) {
+  const d = document.createElement("div");
+  d.className = "msg agent";
+  const bad = rows.filter(r => r.level !== "ok");
+  const body = rows.map(r => `
+    <div class="qcrow ${r.level}">
+      <span class="s">${r.match}</span>
+      <span>${esc(r.name)}</span>
+      <span style="color:var(--muted);font-size:11px">${esc(r.see || "")}</span>
+      ${r.level !== "ok" ? `<span style="color:var(--warn);font-size:11px">认成了 ${esc(r.pick || "?")} 段</span>` : ""}
+    </div>`).join("");
+  const tail = bad.length
+    ? `<div style="color:var(--warn);font-size:11px;margin-top:6px">${bad.length} 段与分镜对不上，建议重做</div>`
+    : `<div style="color:var(--ok);font-size:11px;margin-top:6px">全部对得上分镜</div>`;
+  d.innerHTML = `<div class="who">视觉验收</div><div class="bub flat">${body}${tail}</div>`;
+  $("#msgs").appendChild(d);
+  $("#msgs").scrollTop = $("#msgs").scrollHeight;
+}
+
+async function doVerify() {
+  addMsg("user", "验收一下画面对不对得上分镜");
+  try {
+    const d = await api("/api/verify", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}"
+    });
+    addMsg("agent", `开始验收 ${d.total} 段，模型 ${d.model}，日志在下方。`);
+    pollTask(d.task, "验收中");
+  } catch (e) {
+    addMsg("agent", "验收失败：" + e.message, "bad");
+  }
+}
+
+function addQc(rows) {
+  const d = document.createElement("div");
+  d.className = "msg agent";
+  const bad = rows.filter(r => r.level !== "ok");
+  d.innerHTML = `<div class="who">质检结果</div><div class="bub flat">` + rows.map(r => `
+    <div class="qcrow ${r.level}">
+      <span class="s">${r.score}</span>
+      <span>${r.name}</span>
+      <span style="color:var(--faint);font-size:11px">${r.issues.length ? r.issues.map(i => i.name + (i.detail ? " " + i.detail : "")).join("，") : "正常"}</span>
+    </div>`).join("") + `</div>`;
+  $("#msgs").appendChild(d);
+  $("#msgs").scrollTop = $("#msgs").scrollHeight;
+}
+
+async function submit() {
+  const text = $("#inp").value.trim();
+  if (!text) return;
+  $("#inp").value = "";
+  addMsg("user", text);
+  $("#send").disabled = true;
+  try {
+    const d = await api("/api/agent", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, model: $("#model").value })
+    });
+    addMsg("agent", d.reply, d.action && d.action.action === "help" ? "" : "");
+    if (d.qc) addQc(d.qc);
+    if (d.gaps) addGaps(d.gaps);
+    if (d.task) pollTask(d.task);
+  } catch (e) {
+    addMsg("agent", "请求失败：" + e.message, "bad");
+  } finally {
+    $("#send").disabled = false;
+  }
+}
+
+function quick(t) { $("#inp").value = t; submit(); }
+
+function toggleLog(on) {
+  $("#logbar").classList.toggle("on", on);
+}
+
+function pollTask(tid, label) {
+  TASK = tid;
+  toggleLog(true);
+  $("#spin").style.display = "inline-block";
+  $("#logtitle").textContent = label || "渲染中";
+  $("#log").textContent = "";
+  clearInterval(POLL);
+  POLL = setInterval(async () => {
+    try {
+      const d = await api("/api/task/" + tid);
+      $("#log").textContent = d.log.join("\n");
+      $("#log").scrollTop = $("#log").scrollHeight;
+      if (d.status !== "running") {
+        clearInterval(POLL);
+        $("#spin").style.display = "none";
+        $("#logtitle").textContent = d.status === "done"
+          ? (label ? label.replace("中", "") + "完成" : "渲染完成")
+          : "失败";
+        if (d.status === "done") {
+          if (d.kind === "verify" && d.result) addVerify(d.result);
+          else addMsg("agent", "合成完成。成片已经出现在左侧上方，可以直接播放或点「下载」。");
+        } else {
+          addMsg("agent", "出错：" + (d.error || "未知错误"), "bad");
+        }
+        refresh();
+      }
+    } catch (e) { clearInterval(POLL); }
+  }, 700);
+}
+
+// ---------------------------------------------------------------- 顺序
+
+async function setOrder(names) {
+  try {
+    await api("/api/order", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ order: names })
+    });
+    await refresh();
+  } catch (e) {
+    addMsg("agent", "保存顺序失败：" + e.message, "bad");
+  }
+}
+
+function move(name, delta) {
+  const arr = CLIPS.map(c => c.name);
+  const i = arr.indexOf(name), j = i + delta;
+  if (i < 0 || j < 0 || j >= arr.length) return;
+  [arr[i], arr[j]] = [arr[j], arr[i]];
+  setOrder(arr);
+}
+
+function insertAt(src, target) {
+  const arr = CLIPS.map(c => c.name);
+  const si = arr.indexOf(src), ti = arr.indexOf(target);
+  if (si < 0 || ti < 0 || si === ti) return;
+  arr.splice(si, 1);
+  arr.splice(ti, 0, src);
+  setOrder(arr);
+}
+
+async function resetOrder() {
+  try {
+    await api("/api/order", { method: "DELETE" });
+    await refresh();
+  } catch (e) {
+    addMsg("agent", "重置失败：" + e.message, "bad");
+  }
+}
+
+async function delClip(name) {
+  if (!confirm(`删除片段「${name}」？文件会从 clips/ 里真正删掉。`)) return;
+  try {
+    await api("/api/clip/" + encodeURIComponent(name), { method: "DELETE" });
+    await refresh();
+  } catch (e) {
+    addMsg("agent", "删除失败：" + e.message, "bad");
+  }
+}
+
+// ---------------------------------------------------------------- 上传
+
+function pickFiles() { $("#file").click(); }
+
+function uploadOne(file, onp) {
+  return new Promise((res, rej) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/upload?name=" + encodeURIComponent(file.name));
+    xhr.upload.onprogress = e => {
+      if (e.lengthComputable) onp(Math.round(e.loaded / e.total * 100));
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) return res(xhr.responseText);
+      let msg = "HTTP " + xhr.status;
+      try { msg = JSON.parse(xhr.responseText).detail || msg; } catch (_) {}
+      rej(new Error(msg));
+    };
+    xhr.onerror = () => rej(new Error("网络中断"));
+    xhr.send(file);
+  });
+}
+
+async function uploadFiles(list) {
+  const fs = [...list];
+  if (!fs.length) return;
+  const tip = $("#uptip");
+  let ok = 0;
+  tip.classList.add("on");
+  for (let i = 0; i < fs.length; i++) {
+    const f = fs[i];
+    tip.textContent = `上传 ${i + 1}/${fs.length}：${f.name}`;
+    try {
+      await uploadOne(f, p => { tip.textContent = `上传 ${i + 1}/${fs.length}：${p}%`; });
+      ok++;
+    } catch (e) {
+      addMsg("agent", `上传失败「${f.name}」：${e.message}`, "bad");
+    }
+  }
+  tip.classList.remove("on");
+  if (ok) {
+    // 分镜里的 clip 字段靠文件名对应，名字对不上「对账」就会一直报缺——先提醒一句。
+    const hint = SBKEY && SBKEY !== "none"
+      ? "片段名要和分镜里的 clip 对上（如 s01.mp4），对账才认得出来。" : "";
+    addMsg("agent", `已加入 ${ok} 段，排在列表末尾。要改顺序就拖动卡片，或用卡片上的 ↑ ↓。` +
+      (hint ? "\n" + hint : ""));
+  }
+  await refresh();
+}
+
+$("#file").addEventListener("change", e => {
+  uploadFiles(e.target.files);
+  e.target.value = "";
+});
+
+// ---------------------------------------------------------------- 分镜上传
+// 分镜是纯文本，几十 KB，不用 XHR 的进度回调，直接 fetch 一把梭。
+// 后端是先校验再落盘：格式不对连临时文件都不会留下，当前生效的那份也不动。
+
+function pickStoryboard() { $("#sbfile").click(); }
+
+async function uploadStoryboard(file) {
+  if (!file) return;
+  try {
+    const r = await fetch("/api/storyboard?name=" + encodeURIComponent(file.name),
+                          { method: "POST", body: file });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || ("HTTP " + r.status));
+    addMsg("agent",
+      `分镜已换成「${d.episode || file.name}」，共 ${d.shots} 段。`
+      + `旧的那份备份在 build/storyboard_history/ 里，要退回随时能找回。`
+      + `\n接下来「对账」会按这份剧本比对片段缺口。`);
+    await refresh();
+  } catch (e) {
+    addMsg("agent", "分镜没导入：" + e.message, "bad");
+  }
+}
+
+$("#sbfile").addEventListener("change", e => {
+  uploadStoryboard(e.target.files[0]);
+  e.target.value = "";
+});
+
+// ---------------------------------------------------------------- 选中子集
+
+function toggleSel(name) {
+  if (SEL.has(name)) SEL.delete(name);
+  else SEL.add(name);
+  syncSel();
+}
+
+function syncSel() {
+  $("#selbar").classList.toggle("on", SEL.size > 0);
+  $("#selcount").textContent = SEL.size;
+  GRID.querySelectorAll(".card").forEach(c =>
+    c.classList.toggle("sel", SEL.has(c.dataset.name)));
+}
+
+function selectAll() {
+  CLIPS.forEach(c => SEL.add(c.name));
+  syncSel();
+}
+
+function clearSel() {
+  SEL.clear();
+  syncSel();
+}
+
+async function renderSelected() {
+  const only = CLIPS.map(c => c.name).filter(n => SEL.has(n));
+  if (!only.length) return;
+  try {
+    const d = await api("/api/render", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ only })
+    });
+    addMsg("agent", `开始合成选中的 ${only.length} 段（顺序按卡片排列），日志在下方实时滚动。`);
+    pollTask(d.task);
+  } catch (e) {
+    addMsg("agent", "合成失败：" + e.message, "bad");
+  }
+}
+
+// ---------------------------------------------------------------- 拖拽
+
+const GRID = $("#grid");
+const CLIPS_EL = $(".clips");
+
+GRID.addEventListener("click", e => {
+  const card = e.target.closest(".card");
+  if (!card) return;
+  const name = card.dataset.name;
+  const btn = e.target.closest("button");
+  if (btn) {
+    if (btn.classList.contains("del")) delClip(name);
+    else if (btn.dataset.delta) move(name, Number(btn.dataset.delta));
+    return;
+  }
+  toggleSel(name);
+});
+
+GRID.addEventListener("dragstart", e => {
+  const card = e.target.closest(".card");
+  if (!card) return;
+  DRAG = card.dataset.name;
+  card.classList.add("dragging");
+  e.dataTransfer.effectAllowed = "move";
+  e.dataTransfer.setData("text/plain", DRAG);
+});
+
+GRID.addEventListener("dragend", () => {
+  DRAG = null;
+  GRID.querySelectorAll(".card").forEach(x => x.classList.remove("dragging", "over"));
+});
+
+GRID.addEventListener("dragover", e => {
+  if (!DRAG) return;
+  e.preventDefault();
+  const card = e.target.closest(".card");
+  GRID.querySelectorAll(".card").forEach(x =>
+    x.classList.toggle("over", x === card && x.dataset.name !== DRAG));
+});
+
+GRID.addEventListener("drop", e => {
+  if (!DRAG) return;
+  e.preventDefault();
+  const card = e.target.closest(".card");
+  if (card) insertAt(DRAG, card.dataset.name);
+  DRAG = null;
+});
+
+CLIPS_EL.addEventListener("dragover", e => {
+  if ([...e.dataTransfer.types].includes("Files")) {
+    e.preventDefault();
+    CLIPS_EL.classList.add("drop");
+  }
+});
+
+CLIPS_EL.addEventListener("dragleave", e => {
+  if (!CLIPS_EL.contains(e.relatedTarget)) CLIPS_EL.classList.remove("drop");
+});
+
+CLIPS_EL.addEventListener("drop", e => {
+  CLIPS_EL.classList.remove("drop");
+  if (!e.dataTransfer.files || !e.dataTransfer.files.length) return;
+  e.preventDefault();
+  const all = [...e.dataTransfer.files];
+  const sb = all.find(f => /\.json$/i.test(f.name));
+  const vids = all.filter(f => !/\.json$/i.test(f.name));
+  if (sb) uploadStoryboard(sb);   // .json 只可能是分镜，走另一条通道
+  if (vids.length) uploadFiles(vids);
+});
+
+$("#inp").addEventListener("keydown", e => { if (e.key === "Enter") submit(); });
+
+// ---------------------------------------------------------------- 使用说明
+// 首次访问自动弹一次（localStorage 记账），之后只从页头入口开。
+// 里面带"当前状态 + 下一步"——所以它是引导，不是一份死文档。
+
+const HELP_KEY = "ai-video-help-seen";
+
+function helpHtml() {
+  const hasSb = SBKEY && SBKEY !== "none";
+  const caps = [
+    hasSb ? "分镜已就位" : "分镜未上传",
+    CLIPS.length ? `${CLIPS.length} 段片段` : "还没有片段",
+    OUTMT ? "已有成片" : "还没有成片",
+  ].join(" · ");
+
+  // 只提示下一步。一次给五步等于没给。
+  let next;
+  if (!hasSb) next = "下「模板」，照格式改成分镜，再传上来";
+  else if (!CLIPS.length) next = "把片段传上来，文件名按分镜里的 clip 起";
+  else if (!OUTMT) next = "拖卡片排好顺序，点「合成」出片";
+  else next = "点「对账」看还差哪几段没生成";
+
+  return `
+    <div class="helpstate">
+      <div class="now">当前：${caps}</div>
+      <div class="next">下一步：<b>${next}</b></div>
+    </div>
+
+    <h4>一句话</h4>
+    左边管素材和成片，右边可以跟我说话。分镜和片段都由你自己提供，这就是全部输入。
+
+    <h4>1 · 分镜 —— 决定要拍什么</h4>
+    <ul>
+      <li>点「模板」下载，照它填：<span class="k">id</span> 段号、<span class="k">sec</span> 秒数、
+          <span class="k">action</span> 画面动作、<span class="k">clip</span> 对应文件名。</li>
+      <li><b>action 必填</b>——画面验收靠它判断"生成的对不对"。</li>
+      <li>点「上传分镜」，或直接把 <span class="k">.json</span> 拖进左边。</li>
+      <li>格式不对会被挡回去，当前那份不动；旧版自动存进
+          <span class="k">build/storyboard_history/</span>，要退随时能找回。</li>
+    </ul>
+
+    <h4>2 · 片段 —— 真正入画的素材</h4>
+    <ul>
+      <li>「上传」或直接拖视频进来，随时能删。文件名要和分镜里的
+          <span class="k">clip</span> 对上（如 <span class="k">s01.mp4</span>），对账才认得出来。</li>
+      <li>排序：拖卡片，或用卡片上的 ↑ ↓。调过之后会多出「按名称排序」，一键还原。</li>
+      <li>只想合几段：点卡片多选 →「合成选中」。<b>勾选只决定哪些段，不改顺序</b>。</li>
+    </ul>
+
+    <h4>3 · 成片</h4>
+    合成完直接出现在左侧顶部，能拖进度条、能下载；重新合成会自己换掉旧的。
+
+    <h4>4 · 对账 / 验收</h4>
+    <ul>
+      <li>「对账」：按分镜逐段比对片段，告诉你缺哪段、接力链断在哪。只读，不动文件。</li>
+      <li>验收：视觉模型拿同剧集其他分镜当干扰项做三选一。它只判人物、服饰、场景，判不了运动速度。</li>
+    </ul>
+
+    <h4>5 · 对话框</h4>
+    <ul>
+      <li>直接说中文：<span class="k">只合成前三段</span>、<span class="k">还差哪几段</span>、
+          <span class="k">列一下顺序</span>、<span class="k">检查片段</span>。</li>
+      <li>它只把你的话翻成这几个固定动作；剪辑本身是确定性代码，同样素材两次渲染结果一致。</li>
+    </ul>`;
+}
+
+function openHelp() {
+  $("#helpbody").innerHTML = helpHtml();
+  $("#help").classList.add("on");
+  try { localStorage.setItem(HELP_KEY, "1"); } catch (_) {}
+}
+
+function closeHelp() { $("#help").classList.remove("on"); }
+
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && $("#help").classList.contains("on")) closeHelp();
+});
+
+// 先刷新再弹：这样"当前状态"那一行是真实的，不是空的
+refresh().then(() => {
+  // 右侧一片空白没人知道能说什么，先给一句话
+  if (!$("#msgs").children.length) {
+    addMsg("agent", "把分镜和片段传上来就能出片。不清楚流程，点页头「使用说明」。\n"
+      + "也可以直接跟我说：只合成前三段 / 还差哪几段 / 列一下顺序。");
+  }
+  let seen = true;
+  try { seen = !!localStorage.getItem(HELP_KEY); } catch (_) {}
+  if (!seen) openHelp();
+});
+
+setInterval(() => { if (!TASK) refresh(); }, 15000);
+</script>
+</body>
+</html>
